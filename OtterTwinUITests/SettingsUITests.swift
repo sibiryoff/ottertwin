@@ -2,7 +2,8 @@ import XCTest
 
 /// The checksum Toggle sits in a `.formStyle(.grouped)` Form, where macOS draws
 /// it as a switch (see the SettingsView snapshot baselines), so it is queried
-/// with `app.switches`, not `app.checkBoxes` (#45).
+/// with `app.switches`, not `app.checkBoxes` (#45). The confirmation's buttons
+/// are looked up in its sheet: the runner's Touch Bar shows a copy of them.
 final class SettingsUITests: OtterTwinUITestCase {
     func testSettingsButtonOpensWindow() {
         XCTAssertTrue(app.buttons["toolbar.settings"].waitForExistence(timeout: 5))
@@ -34,7 +35,7 @@ final class SettingsUITests: OtterTwinUITestCase {
 
         if toggle.value as? Int == 1 {
             toggle.click()
-            let disableButton = app.buttons["Disable Verification"]
+            let disableButton = app.sheets.buttons["Disable Verification"]
             if disableButton.waitForExistence(timeout: 3) {
                 disableButton.click()
             }
@@ -54,7 +55,7 @@ final class SettingsUITests: OtterTwinUITestCase {
         let toggle = openSettingsChecksumToggle()
         waitFor(toggle, value: 1, "a fresh launch starts with verification on")
         toggle.click()
-        let disableButton = app.buttons["Disable Verification"]
+        let disableButton = app.sheets.buttons["Disable Verification"]
         XCTAssertTrue(disableButton.waitForExistence(timeout: 3))
         disableButton.click()
         waitFor(toggle, value: 0, "verification is off after confirming")

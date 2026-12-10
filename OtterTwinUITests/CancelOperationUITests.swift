@@ -4,13 +4,20 @@ import Darwin
 /// #6: pressing Cancel in the progress sheet stops the running copy, the sheet
 /// reports "Cancelled" and no destination file (final or partial) is left.
 ///
-/// The source is a named pipe (FIFO) nobody writes to, so the copy deterministically
-/// stays in progress (blocked reading) until Cancel is pressed — no timing races
-/// with a fast disk. Both panels start in a disposable temp folder
-/// (OTTERTWIN_UITEST_START_DIR), never the real home folder.
+/// The source is a named pipe (FIFO), so the copy deterministically stays in
+/// progress until Cancel is pressed — no timing races with a fast disk. The copy
+/// honours a cancel at its next chunk (pull-based reads, #53), and a read blocked
+/// on the FIFO only returns once data arrives. So after pressing Cancel the test
+/// writes a few bytes and keeps the pipe open: a copy that ignored the cancel
+/// would wait for more data forever instead of reporting "Cancelled" (#45).
+/// Both panels start in a disposable temp folder (OTTERTWIN_UITEST_START_DIR),
+/// never the real home folder.
 final class CancelOperationUITests: OtterTwinUITestCase {
     private var tempDir: URL!
     private var destinationDir: URL!
+    private var fifo: URL!
+    /// The test's write end of `fifo`, or -1. Closed in `tearDown`.
+    private var writer: Int32 = -1
 
     override func configure(_ app: XCUIApplication) {
         let fm = FileManager.default
@@ -21,7 +28,7 @@ final class CancelOperationUITests: OtterTwinUITestCase {
         destinationDir = tempDir.appendingPathComponent("dest", isDirectory: true)
         do {
             try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
-            let fifo = tempDir.appendingPathComponent("never-ending.fifo")
+            fifo = tempDir.appendingPathComponent("never-ending.fifo")
             guard mkfifo(fifo.path, 0o600) == 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
@@ -31,11 +38,30 @@ final class CancelOperationUITests: OtterTwinUITestCase {
         app.launchEnvironment["OTTERTWIN_UITEST_START_DIR"] = tempDir.path
     }
 
-    // No tearDown override: the base class terminates the app (ending its blocked
-    // read of the FIFO), then removes fixtureDirectory, which holds tempDir.
+    // The base class terminates the app (ending any blocked read of the FIFO),
+    // then removes fixtureDirectory, which holds tempDir.
+    override func tearDown() {
+        if writer >= 0 {
+            Darwin.close(writer)
+            writer = -1
+        }
+        super.tearDown()
+    }
 
     private func destinationEntries() -> [String] {
         (try? FileManager.default.contentsOfDirectory(atPath: destinationDir.path)) ?? ["<unreadable>"]
+    }
+
+    /// Opens the FIFO's write end without blocking. That needs a reader, so it
+    /// is retried until the app has the FIFO open (it is blocked opening or
+    /// reading it while the copy is in progress).
+    private func openFIFOWriter(timeout: TimeInterval = 5) -> Int32 {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            let fd = Darwin.open(fifo.path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
+            if fd >= 0 || errno != ENXIO || Date() > deadline { return fd }
+            usleep(100_000)
+        }
     }
 
     func testCancelStopsTheCopyReportsCancelledAndLeavesNoDestinationFile() throws {
@@ -75,6 +101,13 @@ final class CancelOperationUITests: OtterTwinUITestCase {
         wait(for: [partialAppeared], timeout: 5)
 
         cancel.click()
+
+        // Unblock the copy's pending open/read of the FIFO, keeping the pipe open
+        // (no end of file): only the cancel can end the copy now.
+        writer = openFIFOWriter()
+        XCTAssertGreaterThanOrEqual(writer, 0, "could open the FIFO for writing (errno \(errno))")
+        let bytes = Array("data after cancel\n".utf8)
+        XCTAssertEqual(Darwin.write(writer, bytes, bytes.count), bytes.count, "wrote to the FIFO")
 
         XCTAssertTrue(app.descendants(matching: .any)["progress.cancelled"].waitForExistence(timeout: 10),
                       "the sheet reports the operation as cancelled")
