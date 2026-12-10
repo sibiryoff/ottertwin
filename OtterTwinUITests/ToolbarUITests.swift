@@ -30,10 +30,12 @@ final class ToolbarUITests: OtterTwinUITestCase {
         let table = app.tables["fileTable.left"]
         guard assertShowsFixture(table) else { return }
         let selectedRows = table.tableRows.matching(NSPredicate(format: "selected == true"))
-        // The first row is selected asynchronously after the listing appears.
-        _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "count > 0"),
-                                                             object: selectedRows)],
-                             timeout: 3)
+        // The first row is selected asynchronously after the listing appears;
+        // clearing it before it arrives would leave a selection behind.
+        let autoSelected = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "count > 0"),
+                                                                            object: selectedRows)],
+                                            timeout: 5)
+        XCTAssertEqual(autoSelected, .completed, "the active panel selected its first row")
         for _ in Self.fixtureEntries where selectedRows.count > 0 {
             let row = selectedRows.element(boundBy: 0)
             XCUIElement.perform(withKeyModifiers: .command) { row.click() }

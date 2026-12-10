@@ -5,20 +5,24 @@ import Darwin
 /// reports "Cancelled" and no destination file (final or partial) is left.
 ///
 /// The source is a named pipe (FIFO), so the copy deterministically stays in
-/// progress until Cancel is pressed — no timing races with a fast disk. The copy
-/// honours a cancel at its next chunk (pull-based reads, #53), and a read blocked
-/// on the FIFO only returns once a full chunk or end of file arrives. So after
-/// pressing Cancel the test writes a few bytes and closes the pipe: a copy that
-/// ignored the cancel would then complete with those bytes instead of reporting
-/// "Cancelled" and leaving no file (#45).
+/// progress until the test decides otherwise — no timing races with a fast disk.
+/// Two cases:
+/// - `testCancelStopsACopyBlockedReadingItsSource`: nobody writes to the FIFO,
+///   so the copy is blocked opening/reading its source when Cancel is pressed.
+///   Since the pull-based reads (#53) nothing interrupts that read, so the sheet
+///   stays on "Cancelling…": a known regression, #63. The test records this as
+///   an expected failure (strict), so it starts failing once #63 is fixed.
+/// - `testCancelStopsTheCopyAtTheNextChunk`: after Cancel the test writes a few
+///   bytes and closes the FIFO, so the blocked read returns and the copy reaches
+///   its next cancellation check. A copy that ignored the cancel would end as
+///   Failed instead (source changed, #55: bytes copied differ from the FIFO's
+///   size of 0), so the "Cancelled" assertion is what catches it.
 /// Both panels start in a disposable temp folder (OTTERTWIN_UITEST_START_DIR),
 /// never the real home folder.
 final class CancelOperationUITests: OtterTwinUITestCase {
     private var tempDir: URL!
     private var destinationDir: URL!
     private var fifo: URL!
-    /// The test's write end of `fifo`, or -1. Closed after writing, or in `tearDown`.
-    private var writer: Int32 = -1
 
     override func configure(_ app: XCUIApplication) {
         let fm = FileManager.default
@@ -39,12 +43,17 @@ final class CancelOperationUITests: OtterTwinUITestCase {
         app.launchEnvironment["OTTERTWIN_UITEST_START_DIR"] = tempDir.path
     }
 
-    // The base class terminates the app (ending any blocked read of the FIFO),
-    // then removes fixtureDirectory, which holds tempDir.
+    /// Unblocks a copy still stuck on the FIFO (#63) so it can finish its
+    /// cleanup, then lets the base class terminate the app and remove
+    /// fixtureDirectory (which holds tempDir). Best effort and bounded:
+    /// terminating the app also ends a blocked read.
     override func tearDown() {
-        if writer >= 0 {
-            Darwin.close(writer)
-            writer = -1
+        if fifo != nil {
+            for _ in 0..<3 {
+                // No reader (ENXIO): nothing is blocked on the FIFO.
+                guard feedFIFOAndClose(timeout: 0) == nil else { break }
+                if waitForEmptyDestination(timeout: 2) { break }
+            }
         }
         super.tearDown()
     }
@@ -53,19 +62,42 @@ final class CancelOperationUITests: OtterTwinUITestCase {
         (try? FileManager.default.contentsOfDirectory(atPath: destinationDir.path)) ?? ["<unreadable>"]
     }
 
-    /// Opens the FIFO's write end without blocking. That needs a reader, so it
-    /// is retried until the app has the FIFO open (it is blocked opening or
-    /// reading it while the copy is in progress).
-    private func openFIFOWriter(timeout: TimeInterval = 5) -> Int32 {
+    private func waitForEmptyDestination(timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
-        while true {
-            let fd = Darwin.open(fifo.path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
-            if fd >= 0 || errno != ENXIO || Date() > deadline { return fd }
+        while destinationEntries() != [] {
+            if Date() > deadline { return false }
             usleep(100_000)
         }
+        return true
     }
 
-    func testCancelStopsTheCopyReportsCancelledAndLeavesNoDestinationFile() throws {
+    /// Opens the FIFO's write end without blocking (retrying while it has no
+    /// reader yet, up to `timeout`), writes a few bytes and closes it, so a read
+    /// blocked on it returns them followed by end of file. Returns nil on
+    /// success, otherwise what failed.
+    private func feedFIFOAndClose(timeout: TimeInterval) -> String? {
+        let deadline = Date().addingTimeInterval(timeout)
+        var fd: Int32 = -1
+        while true {
+            fd = Darwin.open(fifo.path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
+            if fd >= 0 { break }
+            let code = errno
+            if code != ENXIO || Date() > deadline { return "open failed (errno \(code))" }
+            usleep(100_000)
+        }
+        let bytes = Array("data after cancel\n".utf8)
+        let written = Darwin.write(fd, bytes, bytes.count)
+        let closed = Darwin.close(fd)
+        if written != bytes.count { return "wrote \(written) of \(bytes.count) bytes" }
+        if closed != 0 { return "close failed" }
+        return nil
+    }
+
+    /// Opens the empty "dest" folder in the right panel, copies the FIFO from
+    /// the left panel into it and waits until the copy is running (Cancel is
+    /// offered and a partial file exists). Returns the Cancel button, or nil
+    /// after failing the test.
+    private func startCopyOfFIFO() -> XCUIElement? {
         // Right panel: open the empty "dest" folder (directories are listed first).
         let right = app.tables["fileTable.right"]
         XCTAssertTrue(right.waitForExistence(timeout: 5))
@@ -74,7 +106,7 @@ final class CancelOperationUITests: OtterTwinUITestCase {
         guard destRow.staticTexts.matching(NSPredicate(format: "value CONTAINS 'dest' OR label CONTAINS 'dest'"))
                 .firstMatch.waitForExistence(timeout: 5) else {
             XCTFail("Right panel is not showing the temp fixture folder")
-            return
+            return nil
         }
         destRow.click()
         right.typeKey(.return, modifierFlags: [])
@@ -88,7 +120,7 @@ final class CancelOperationUITests: OtterTwinUITestCase {
         let fifoCell = left.staticTexts.matching(fifoName).firstMatch
         guard fifoCell.waitForExistence(timeout: 5), left.tableRows.count == 2 else {
             XCTFail("Left panel is not showing the temp fixture folder; refusing to copy")
-            return
+            return nil
         }
         fifoCell.click()
         app.buttons["toolbar.copy"].click()
@@ -100,19 +132,12 @@ final class CancelOperationUITests: OtterTwinUITestCase {
             self.destinationEntries().contains { $0.hasSuffix(".part") }
         }, evaluatedWith: NSNull())
         wait(for: [partialAppeared], timeout: 5)
+        return cancel
+    }
 
-        cancel.click()
-
-        // Unblock the copy's pending open/read of the FIFO: write a few bytes and
-        // close it, so its read returns them. Without the cancel the copy would
-        // now complete.
-        writer = openFIFOWriter()
-        XCTAssertGreaterThanOrEqual(writer, 0, "could open the FIFO for writing (errno \(errno))")
-        let bytes = Array("data after cancel\n".utf8)
-        XCTAssertEqual(Darwin.write(writer, bytes, bytes.count), bytes.count, "wrote to the FIFO")
-        XCTAssertEqual(Darwin.close(writer), 0, "closed the FIFO")
-        writer = -1
-
+    /// The sheet reports "Cancelled", stays open with Close, and no destination
+    /// file (final or partial) is left; Close dismisses it.
+    private func assertCancelledAndNothingLeft() {
         XCTAssertTrue(app.descendants(matching: .any)["progress.cancelled"].waitForExistence(timeout: 10),
                       "the sheet reports the operation as cancelled")
         let close = app.buttons["progress.close"]
@@ -123,5 +148,28 @@ final class CancelOperationUITests: OtterTwinUITestCase {
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: close)
         wait(for: [closed], timeout: 5)
         XCTAssertEqual(destinationEntries(), [])
+    }
+
+    /// The original #6 scenario: Cancel while the source read is blocked.
+    func testCancelStopsACopyBlockedReadingItsSource() throws {
+        guard let cancel = startCopyOfFIFO() else { return }
+        cancel.click()
+
+        // Expected to fail until #63 is fixed; strict, so it flags the fix.
+        XCTExpectFailure("Cancel cannot interrupt a blocked source open/read since #53, see #63",
+                         strict: true,
+                         failingBlock: { assertCancelledAndNothingLeft() })
+    }
+
+    /// Cancel takes effect at the copy's next chunk: the blocked read is fed
+    /// after Cancel, so only the cancel can make the copy end as "Cancelled".
+    func testCancelStopsTheCopyAtTheNextChunk() throws {
+        guard let cancel = startCopyOfFIFO() else { return }
+        cancel.click()
+
+        let fed = feedFIFOAndClose(timeout: 5)
+        XCTAssertNil(fed, "fed the FIFO after Cancel")
+
+        assertCancelledAndNothingLeft()
     }
 }
