@@ -100,13 +100,10 @@ class OtterTwinUITestCase: XCTestCase {
     override func record(_ issue: XCTIssue) {
         if !didAttachHierarchy, let app, app.state == .runningForeground || app.state == .runningBackground {
             didAttachHierarchy = true
-            let hierarchy = app.debugDescription
-            let attachment = XCTAttachment(string: hierarchy)
+            let attachment = XCTAttachment(string: app.debugDescription)
             attachment.name = "App accessibility hierarchy at first failure"
             attachment.lifetime = .keepAlways
             add(attachment)
-            // TEMP #45: also print it, because CI artifacts cannot be read from agent sessions.
-            print("=== #45 hierarchy (\(name)) ===\n\(hierarchy)\n=== end hierarchy ===")
         }
         super.record(issue)
     }
