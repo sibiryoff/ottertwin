@@ -7,16 +7,17 @@ import Darwin
 /// The source is a named pipe (FIFO), so the copy deterministically stays in
 /// progress until Cancel is pressed — no timing races with a fast disk. The copy
 /// honours a cancel at its next chunk (pull-based reads, #53), and a read blocked
-/// on the FIFO only returns once data arrives. So after pressing Cancel the test
-/// writes a few bytes and keeps the pipe open: a copy that ignored the cancel
-/// would wait for more data forever instead of reporting "Cancelled" (#45).
+/// on the FIFO only returns once a full chunk or end of file arrives. So after
+/// pressing Cancel the test writes a few bytes and closes the pipe: a copy that
+/// ignored the cancel would then complete with those bytes instead of reporting
+/// "Cancelled" and leaving no file (#45).
 /// Both panels start in a disposable temp folder (OTTERTWIN_UITEST_START_DIR),
 /// never the real home folder.
 final class CancelOperationUITests: OtterTwinUITestCase {
     private var tempDir: URL!
     private var destinationDir: URL!
     private var fifo: URL!
-    /// The test's write end of `fifo`, or -1. Closed in `tearDown`.
+    /// The test's write end of `fifo`, or -1. Closed after writing, or in `tearDown`.
     private var writer: Int32 = -1
 
     override func configure(_ app: XCUIApplication) {
@@ -102,12 +103,15 @@ final class CancelOperationUITests: OtterTwinUITestCase {
 
         cancel.click()
 
-        // Unblock the copy's pending open/read of the FIFO, keeping the pipe open
-        // (no end of file): only the cancel can end the copy now.
+        // Unblock the copy's pending open/read of the FIFO: write a few bytes and
+        // close it, so its read returns them. Without the cancel the copy would
+        // now complete.
         writer = openFIFOWriter()
         XCTAssertGreaterThanOrEqual(writer, 0, "could open the FIFO for writing (errno \(errno))")
         let bytes = Array("data after cancel\n".utf8)
         XCTAssertEqual(Darwin.write(writer, bytes, bytes.count), bytes.count, "wrote to the FIFO")
+        XCTAssertEqual(Darwin.close(writer), 0, "closed the FIFO")
+        writer = -1
 
         XCTAssertTrue(app.descendants(matching: .any)["progress.cancelled"].waitForExistence(timeout: 10),
                       "the sheet reports the operation as cancelled")
