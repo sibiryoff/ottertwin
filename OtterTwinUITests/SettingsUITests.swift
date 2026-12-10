@@ -1,16 +1,19 @@
 import XCTest
 
+/// The checksum Toggle sits in a `.formStyle(.grouped)` Form, where macOS draws
+/// it as a switch (see the SettingsView snapshot baselines), so it is queried
+/// with `app.switches`, not `app.checkBoxes` (#45).
 final class SettingsUITests: OtterTwinUITestCase {
     func testSettingsButtonOpensWindow() {
         XCTAssertTrue(app.buttons["toolbar.settings"].waitForExistence(timeout: 5))
         app.buttons["toolbar.settings"].click()
 
-        XCTAssertTrue(app.checkBoxes["settings.checksumEnabled"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["settings.checksumEnabled"].waitForExistence(timeout: 5))
     }
 
     func testChecksumToggleIsPresent() {
         app.buttons["toolbar.settings"].click()
-        XCTAssertTrue(app.checkBoxes["settings.checksumEnabled"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["settings.checksumEnabled"].waitForExistence(timeout: 5))
     }
 
     func testChunkSizeFieldIsPresent() {
@@ -26,7 +29,7 @@ final class SettingsUITests: OtterTwinUITestCase {
     func testToggleChecksumDisablesAlgorithmPicker() {
         app.buttons["toolbar.settings"].click()
 
-        let toggle = app.checkBoxes["settings.checksumEnabled"]
+        let toggle = app.switches["settings.checksumEnabled"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
 
         if toggle.value as? Int == 1 {
@@ -67,7 +70,7 @@ final class SettingsUITests: OtterTwinUITestCase {
         let settingsButton = app.buttons["toolbar.settings"]
         XCTAssertTrue(settingsButton.waitForExistence(timeout: 5))
         settingsButton.click()
-        let toggle = app.checkBoxes["settings.checksumEnabled"]
+        let toggle = app.switches["settings.checksumEnabled"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         return toggle
     }

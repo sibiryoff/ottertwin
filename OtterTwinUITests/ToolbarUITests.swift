@@ -1,21 +1,44 @@
 import XCTest
 
 final class ToolbarUITests: OtterTwinUITestCase {
-    // MARK: - Initial State (no selection)
+    // MARK: - No selection
+
+    // The active panel selects its first row whenever it lists a folder, so the
+    // app never starts without a selection. These tests clear it first (#45).
 
     func testCopyButtonDisabledWithoutSelection() {
+        clearLeftPanelSelection()
         XCTAssertTrue(app.buttons["toolbar.copy"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["toolbar.copy"].isEnabled)
     }
 
     func testMoveButtonDisabledWithoutSelection() {
+        clearLeftPanelSelection()
         XCTAssertTrue(app.buttons["toolbar.move"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["toolbar.move"].isEnabled)
     }
 
     func testDeleteButtonDisabledWithoutSelection() {
+        clearLeftPanelSelection()
         XCTAssertTrue(app.buttons["toolbar.delete"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["toolbar.delete"].isEnabled)
+    }
+
+    /// Waits for the left (active) panel to list the fixture, then Command-clicks
+    /// every selected row so the panel has no selection left.
+    private func clearLeftPanelSelection() {
+        let table = app.tables["fileTable.left"]
+        guard assertShowsFixture(table) else { return }
+        let selectedRows = table.tableRows.matching(NSPredicate(format: "selected == true"))
+        // The first row is selected asynchronously after the listing appears.
+        _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "count > 0"),
+                                                             object: selectedRows)],
+                             timeout: 3)
+        for _ in Self.fixtureEntries where selectedRows.count > 0 {
+            let row = selectedRows.element(boundBy: 0)
+            XCUIElement.perform(withKeyModifiers: .command) { row.click() }
+        }
+        XCTAssertEqual(selectedRows.count, 0, "the left panel has no selected row")
     }
 
     func testRefreshButtonIsEnabled() {
