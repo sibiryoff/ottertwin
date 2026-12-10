@@ -115,9 +115,24 @@ final class FileTableUITests: OtterTwinUITestCase {
         XCTAssertTrue(table.waitForExistence(timeout: 5))
         waitForRows(in: table)
 
-        let nameHeader = table.tableColumns["name"]
+        XCTAssertTrue(table.tableColumns["name"].exists)
+        // The column element spans the rows and is not hittable; its header is
+        // a button titled like the column, which XCUITest also reports as not
+        // hittable (it tries to scroll it into view instead of clicking). So the
+        // header's centre is clicked through a window coordinate (#45).
+        let nameHeader = table.buttons["Name"]
         XCTAssertTrue(nameHeader.exists)
-        nameHeader.click()
+        let window = app.windows.firstMatch
+        let header = nameHeader.frame
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: header.midX - window.frame.minX, dy: header.midY - window.frame.minY))
+            .click()
         XCTAssertGreaterThan(table.tableRows.count, 0)
+        // The list starts sorted by name, ascending; clicking the header flips
+        // it to descending (folders stay first), so the first file is gamma.txt.
+        let firstFile = table.tableRows.element(boundBy: 1).staticTexts.matching(
+            NSPredicate(format: "value CONTAINS 'gamma.txt' OR label CONTAINS 'gamma.txt'")
+        ).firstMatch
+        XCTAssertTrue(firstFile.waitForExistence(timeout: 5), "clicking Name sorts the files descending")
     }
 }

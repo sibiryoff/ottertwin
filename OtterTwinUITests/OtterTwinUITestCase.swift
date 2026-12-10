@@ -92,6 +92,22 @@ class OtterTwinUITestCase: XCTestCase {
     /// Override to set launch arguments/environment before the app launches.
     func configure(_ app: XCUIApplication) {}
 
+    private var didAttachHierarchy = false
+
+    /// On a test's first failure, attaches the app's accessibility hierarchy to
+    /// the result bundle, so a missing element can be told apart from one with
+    /// a different type or identifier (#45).
+    override func record(_ issue: XCTIssue) {
+        if !didAttachHierarchy, let app, app.state == .runningForeground || app.state == .runningBackground {
+            didAttachHierarchy = true
+            let attachment = XCTAttachment(string: app.debugDescription)
+            attachment.name = "App accessibility hierarchy at first failure"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        super.record(issue)
+    }
+
     override func tearDown() {
         app?.terminate()
         if let dir = fixtureDirectory, FileManager.default.fileExists(atPath: dir.path) {

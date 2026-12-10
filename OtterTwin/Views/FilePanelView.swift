@@ -66,6 +66,11 @@ struct FilePanelView: View {
             }
         }
         .frame(minWidth: 300)
+        // `.contain` makes the panel one accessibility group that keeps its
+        // children's own identifiers (`fileTable.<id>`, `panel.<id>.smb`, ...).
+        // Without it SwiftUI applies `panel.<id>` to every child and UI tests
+        // cannot find them (#45).
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("panel.\(panelID)")
         .task(id: LoadKey(path: path, reloadToken: reloadToken)) { await loadDirectory() }
         .sheet(isPresented: $showSMBConnect) {
